@@ -154,10 +154,11 @@ async function startServer(org: string, server: string | undefined, signal: Abor
     await client.close().catch(() => undefined);
     throw e;
   }
-  const studio = async (tool: string, input: Record<string, unknown>, timeoutMs?: number): Promise<unknown> => {
+  const studio = async (tool: string, input: Record<string, unknown>, timeoutMs?: number, callSignal?: AbortSignal): Promise<unknown> => {
     // The signal cancels a call still in flight when the run stops. Without it the SDK keeps the call's
     // timer after close (up to 2 minutes for an org read), and this script waits for it before exiting.
-    const r = await client.callTool({ name: tool, arguments: input }, undefined, { timeout: timeoutMs ?? 60_000, signal });
+    // The run's own signal follows this script's, so either one is enough.
+    const r = await client.callTool({ name: tool, arguments: input }, undefined, { timeout: timeoutMs ?? 60_000, signal: callSignal ?? signal });
     const text = ((r.content as Array<{ type: string; text?: string }>) ?? []).find((c) => c.type === "text")?.text ?? "";
     if (r.isError) throw new Error(text || `${tool} failed`);
     try {

@@ -20,7 +20,15 @@ export interface RunnerConfig {
   afterAct: string[];
   /** Where a stopped run says what comes next: a JSON file in the run folder and its key ("1.in" → Act 1). */
   resume?: { file: string; key: string };
+  /**
+   * Answers Roz fills in from the run's org when a run starts, by input key: `alias` (the org's alias, else
+   * its username), `username` or `instanceUrl`. The skill then doesn't ask for them, and can't be told another org.
+   */
+  orgInputs?: Record<string, OrgInputSource>;
 }
+
+export type OrgInputSource = "alias" | "username" | "instanceUrl";
+const ORG_INPUT_SOURCES: readonly OrgInputSource[] = ["alias", "username", "instanceUrl"];
 
 export const RUNNER_CONFIG_FILE = "roz-runner.json";
 export const RUNS_DIR = "runs";
@@ -75,7 +83,18 @@ export function loadRunnerConfig(skillDir: string, configFile?: string): RunnerC
     throw new Error("Runner config: acts must map Act names to paths");
   if (c.resume !== undefined && (typeof c.resume?.file !== "string" || typeof c.resume?.key !== "string"))
     throw new Error("Runner config: resume needs file and key");
-  const config: RunnerConfig = { preload: strings(c.preload, "preload"), acts: { ...(c.acts ?? {}) }, afterAct: strings(c.afterAct, "afterAct"), ...(c.resume ? { resume: c.resume } : {}) };
+  if (
+    c.orgInputs !== undefined &&
+    (typeof c.orgInputs !== "object" || c.orgInputs === null || Array.isArray(c.orgInputs) || Object.values(c.orgInputs).some((v) => !ORG_INPUT_SOURCES.includes(v)))
+  )
+    throw new Error(`Runner config: orgInputs must map input keys to ${ORG_INPUT_SOURCES.join(", ")}`);
+  const config: RunnerConfig = {
+    preload: strings(c.preload, "preload"),
+    acts: { ...(c.acts ?? {}) },
+    afterAct: strings(c.afterAct, "afterAct"),
+    ...(c.resume ? { resume: c.resume } : {}),
+    ...(c.orgInputs && Object.keys(c.orgInputs).length ? { orgInputs: { ...c.orgInputs } } : {}),
+  };
   for (const p of [...config.preload, ...Object.values(config.acts)]) {
     const file = resolveInside(skillDir, p);
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Error(`Runner config: ${p} isn't a file in the skill folder`);
@@ -123,6 +142,44 @@ export function placeInputs(workDir: string, from: string): string {
   }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, content);
+  return target;
+}
+
+/** The values `orgInputs` takes from an org; a source the org has no value for is left out. */
+export function orgInputValues(orgInputs: Record<string, OrgInputSource>, org: { username: string; alias?: string; instanceUrl?: string }): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, source] of Object.entries(orgInputs)) {
+    const value = source === "alias" ? org.alias || org.username : source === "username" ? org.username : org.instanceUrl;
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
+/** The `orgInputs` keys a pre-filled answers file gives another value for than the run's org. */
+export function orgInputConflicts(from: string, values: Record<string, string>): string[] {
+  const parsed = JSON.parse(fs.readFileSync(from, "utf-8")) as unknown;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];
+  const given = parsed as Record<string, unknown>;
+  return Object.entries(values)
+    .filter(([key, value]) => given[key] !== undefined && given[key] !== null && given[key] !== value)
+    .map(([key, value]) => `${key} is ${JSON.stringify(given[key])} there, but this run is on ${value}`);
+}
+
+/**
+ * Write the org's values into `runs/inputs/run-inputs.json`, keeping the other answers there. The work
+ * folder belongs to one org, so a value that changed (a new alias) is that org's current one.
+ */
+export function fillOrgInputs(workDir: string, values: Record<string, string>): string {
+  const target = path.join(workDir, INPUTS_FILE);
+  let existing: Record<string, unknown> = {};
+  if (fs.existsSync(target)) {
+    const parsed = JSON.parse(fs.readFileSync(target, "utf-8")) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`${target} isn't a JSON object`);
+    existing = parsed as Record<string, unknown>;
+  }
+  if (Object.entries(values).every(([k, v]) => existing[k] === v) && fs.existsSync(target)) return target;
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, JSON.stringify({ ...existing, ...values }, null, 2) + "\n");
   return target;
 }
 

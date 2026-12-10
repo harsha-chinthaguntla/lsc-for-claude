@@ -19,6 +19,8 @@ export interface Settings {
   apiVersions?: Record<string, string>;
   /** The version of the first-run tour last seen (src-renderer/onboarding.ts); it opens on its own when this is behind. */
   onboardingSeen?: number;
+  /** The guided setup skill's folder, and its runner config when it isn't `roz-runner.json` there (engine/setup-runs.ts). */
+  setupSkill?: { dir: string; config?: string };
 }
 
 const DEFAULT_SETTINGS: Settings = {

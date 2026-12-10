@@ -15,8 +15,11 @@ import {
   findInFiles,
   listFolder,
   listRunFolders,
+  fillOrgInputs,
   loadRunnerConfig,
   makeRunFolder,
+  orgInputConflicts,
+  orgInputValues,
   placeInputs,
   readLines,
   resolveInside,
@@ -38,7 +41,8 @@ import {
  * run row in the store, so a stopped run carries on from the skill's resume point.
  */
 
-export type StudioCall = (tool: string, args: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
+/** Calls a Studio tool on the run's org. The signal cancels a call still in flight when the run stops. */
+export type StudioCall = (tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal) => Promise<unknown>;
 
 export interface SetupOrg {
   /** The connection's username; runs are kept per username, lowercased. */
@@ -434,7 +438,12 @@ async function startRun(deps: SetupRunnerDeps, req: SetupActRequest, skillVersio
   const holder = deps.store.live(deps.org.username);
   if (holder) throw new SetupRunBusyError(deps.org.username.toLowerCase(), holder.id);
   const version = await skillVersion(skillDir);
-  if (req.inputsFile) placeInputs(workDir, req.inputsFile);
+  const orgValues = config.orgInputs ? orgInputValues(config.orgInputs, deps.org) : {};
+  if (req.inputsFile) {
+    const conflicts = orgInputConflicts(req.inputsFile, orgValues);
+    if (conflicts.length) throw new Error(`The pre-filled answers name another org: ${conflicts.join("; ")}`);
+    placeInputs(workDir, req.inputsFile);
+  } else if (Object.keys(orgValues).length) fillOrgInputs(workDir, orgValues);
   const folder = makeRunFolder(workDir);
   const run = deps.store.create({ org: deps.org.username, skillDir, skillCommit: version.commit, skillDirty: version.dirty, runDir: folder.dir, act });
   return { run, act, config, workDir, runRel: `${RUNS_DIR}/${folder.name}`, resumed: false, skillChanged: null, version };
@@ -675,7 +684,7 @@ class ActRun {
       case "org_read":
         return this.orgRead(input);
       case "api_versions":
-        return JSON.stringify(await Promise.race([this.deps.studio("studio_api_version", {}, ORG_READ_TIMEOUT_MS), this.aborted]));
+        return JSON.stringify(await Promise.race([this.deps.studio("studio_api_version", {}, ORG_READ_TIMEOUT_MS, this.controller.signal), this.aborted]));
       case "now":
         return JSON.stringify({ utc: this.now().toISOString() });
       case "read_skill_file":
@@ -717,7 +726,7 @@ class ActRun {
     const params = input.params && typeof input.params === "object" ? Object.fromEntries(Object.entries(input.params as Record<string, unknown>).map(([k, v]) => [k, String(v)])) : undefined;
     // Number big answers before the call so reads made side by side keep their order.
     const n = ++this.savedReads;
-    const answer = (await Promise.race([this.deps.studio("studio_org_read", { path: p, ...(params ? { params } : {}) }, ORG_READ_TIMEOUT_MS), this.aborted])) as {
+    const answer = (await Promise.race([this.deps.studio("studio_org_read", { path: p, ...(params ? { params } : {}) }, ORG_READ_TIMEOUT_MS, this.controller.signal), this.aborted])) as {
       ok?: boolean;
       data?: unknown;
     } & Record<string, unknown>;

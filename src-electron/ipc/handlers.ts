@@ -34,10 +34,12 @@ import {
   resolveOrg,
   setOrgKinds,
   sameOrgId,
+  sameUsername,
   startOrgLogin,
   toOrgRef,
   type OrgKind,
   type OrgRef,
+  type SfOrg,
 } from "../orgs.js";
 import { OrgRoles } from "../org-roles.js";
 import type { SessionOrg } from "../engine/session-org.js";
@@ -127,6 +129,9 @@ import {
 import { createInFlight } from "../engine/in-flight.js";
 import { registerAppBuilderHandlers } from "./app-builder.js";
 import { registerContentDraftHandlers } from "./content-drafts.js";
+import { registerSetupRunHandlers } from "./setup-runs.js";
+import type { SetupRuns } from "../engine/setup-runs.js";
+import type { SetupOrg } from "../engine/setup-runner.js";
 import { pickBuilderModel } from "../engine/app-builder.js";
 import { openInPreviewBrowser, type BrowserAuth } from "../studio-browser.js";
 import { findHelpArticle } from "../help-article.js";
@@ -272,6 +277,15 @@ const engines = new EngineCache<ConversationEngine>(MAX_IDLE_ENGINES);
 
 // Sessions with a run in flight, and the connection each runs as — their servers stay up.
 const runningConvs = new Map<string, string>();
+
+// Guided setup runs; each keeps its own org's server up while it's going.
+let setupRuns: SetupRuns | null = null;
+
+const setupOrgOf = (o: SfOrg): SetupOrg => ({
+  username: o.username,
+  ...(o.alias ? { alias: o.alias } : {}),
+  ...(o.instanceUrl ? { instanceUrl: o.instanceUrl } : {}),
+});
 
 const secretName = (connection: Connection) => `llm:${connection.kind}`;
 
@@ -563,7 +577,11 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
         })();
         // Servers for orgs nobody is looking at are stopped once idle; a Studio job or a run keeps one up.
         poolSweep = setInterval(async () => {
-          const keep = [(await selectedOrg()).pool.username, ...runningConvs.values()];
+          const keep = [
+            (await selectedOrg()).pool.username,
+            ...runningConvs.values(),
+            ...(setupRuns?.liveOrgs() ?? []),
+          ];
           await pool.sweep(keep, POOL_IDLE_MS, longJobRunning).catch(() => {});
         }, 60_000);
       }
@@ -593,6 +611,8 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
     }
     engines.clear();
     runningConvs.clear();
+    // Runs save that they stopped before their servers go.
+    await setupRuns?.stopAll();
 
     if (poolSweep) clearInterval(poolSweep);
     poolSweep = null;
@@ -1072,6 +1092,25 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
       const { ref } = await selectedOrg();
       return ref ? { username: ref.username } : null;
     },
+  });
+
+  // --- Guided setup runs (a skill run Act by Act, each run on the org it started in) ---
+
+  setupRuns = registerSetupRunHandlers({
+    mainWindow,
+    llm: () => llm,
+    model: () => llmConnection?.model,
+    selectedOrg: async () => {
+      const org = await resolveOrg(loadSettings().sfTargetOrg);
+      return org ? { ...setupOrgOf(org), ...(org.connected ? {} : { expired: true }) } : null;
+    },
+    // By username only: a run belongs to one login, whatever aliases say.
+    resolveOrg: async (username) => {
+      const org = (await listSfOrgs()).orgs.find((o) => sameUsername(o.username, username));
+      return org ? setupOrgOf(org) : null;
+    },
+    orgClient: async (org) =>
+      mcpPool ? mcpPool.get({ username: org.username, target: org.alias || org.username }) : null,
   });
 
   // --- Studio performance testing: plans and run history (per org) ---

@@ -459,6 +459,20 @@ contextBridge.exposeInMainWorld("lscApi", {
     ipcRenderer.on("contentDraft:event", handler);
     return () => ipcRenderer.removeListener("contentDraft:event", handler);
   },
+  // Guided setup runs: each stays on the org it started in; progress and questions come through onSetupRunEvent
+  setupRunSkill: () => ipcRenderer.invoke("setupRun:skill"),
+  setupRunList: () => ipcRenderer.invoke("setupRun:list"),
+  setupRunGet: (runId) => ipcRenderer.invoke("setupRun:get", runId),
+  setupRunStart: (opts) => ipcRenderer.invoke("setupRun:start", opts),
+  setupRunResume: (runId, opts) => ipcRenderer.invoke("setupRun:resume", runId, opts),
+  setupRunStop: (runId) => ipcRenderer.invoke("setupRun:stop", runId),
+  setupRunPending: () => ipcRenderer.invoke("setupRun:pending"),
+  setupRunAnswer: (runId, askId, answers) => ipcRenderer.invoke("setupRun:answer", runId, askId, answers),
+  onSetupRunEvent: (callback) => {
+    const handler = (_e, payload) => callback(payload);
+    ipcRenderer.on("setupRun:event", handler);
+    return () => ipcRenderer.removeListener("setupRun:event", handler);
+  },
 
   // Guide section reading
   readGuideSection: (guideSlug, sectionSlug) =>

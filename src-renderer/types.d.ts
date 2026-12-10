@@ -670,6 +670,30 @@ interface LscApi {
     }) => void
   ): () => void;
 
+  // Guided setup runs: each stays on the org it started in; progress and questions come through onSetupRunEvent
+  setupRunSkill(): Promise<import("./setup-run-types").SetupSkill | null>;
+  /** The selected org's runs, newest first. */
+  setupRunList(): Promise<import("./setup-run-types").SetupRun[]>;
+  setupRunGet(runId: string): Promise<import("./setup-run-types").SetupRun | null>;
+  /** A new run on the selected org; `runId` with the error when one is already going there. */
+  setupRunStart(opts?: { act?: string }): Promise<{ runId: string } | { error: string; runId?: string }>;
+  /** Carry on with a stopped run, on its own org. */
+  setupRunResume(
+    runId: string,
+    opts?: { act?: string }
+  ): Promise<{ runId: string } | { error: string; runId?: string }>;
+  setupRunStop(runId: string): Promise<import("./setup-run-types").SetupRun | null>;
+  /** Questions runs are waiting on, for a window opened after they were asked. */
+  setupRunPending(): Promise<import("./setup-run-types").SetupAsk[]>;
+  setupRunAnswer(
+    runId: string,
+    askId: string,
+    answers: Record<string, string | null>
+  ): Promise<{ ok: true } | { error: string }>;
+  onSetupRunEvent(
+    cb: (e: { org: string; event: import("./setup-run-types").SetupRunsEvent }) => void
+  ): () => void;
+
   // Guide section reading
   readGuideSection(
     guideSlug: string,

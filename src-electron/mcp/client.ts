@@ -113,7 +113,7 @@ export class McpClient {
   async callTool(
     name: string,
     args: Record<string, unknown>,
-    options?: { timeoutMs?: number }
+    options?: { timeoutMs?: number; signal?: AbortSignal }
   ): Promise<McpToolResult> {
     this.inFlight++;
     let result;
@@ -125,7 +125,9 @@ export class McpClient {
       result = await client.callTool(
         { name, arguments: args },
         undefined,
-        options?.timeoutMs ? { timeout: options.timeoutMs } : undefined
+        options?.timeoutMs || options?.signal
+          ? { ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}), ...(options.signal ? { signal: options.signal } : {}) }
+          : undefined
       );
     } finally {
       this.inFlight--;

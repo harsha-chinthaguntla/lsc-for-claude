@@ -4,6 +4,7 @@ import os from "os";
 import path from "path";
 import {
   dataFileContent,
+  fillOrgInputs,
   findInFiles,
   INPUTS_FILE,
   listFolder,
@@ -13,6 +14,8 @@ import {
   makeRunFolder,
   MAX_READ_CHARS,
   MAX_WRITE_BYTES,
+  orgInputConflicts,
+  orgInputValues,
   PathError,
   placeInputs,
   readLines,
@@ -92,6 +95,53 @@ describe("loadRunnerConfig", () => {
     expect(() => loadRunnerConfig(skill, cfg({ acts: { "0": "references/missing.md" } }))).toThrow(/isn't a file in the skill folder/);
     put("bad.json", "{");
     expect(() => loadRunnerConfig(skill, path.join(tmp, "bad.json"))).toThrow(/Can't read/);
+    expect(() => loadRunnerConfig(skill, cfg({ orgInputs: { ORG_ALIAS: "password" } }))).toThrow(/orgInputs must map input keys to alias, username, instanceUrl/);
+    expect(() => loadRunnerConfig(skill, cfg({ orgInputs: ["alias"] }))).toThrow(/orgInputs must map/);
+  });
+
+  it("keeps the org inputs a config names, and drops an empty list of them", () => {
+    put("skill/SKILL.md", "# Skill");
+    const skill = path.join(tmp, "skill");
+    const orgInputs = { ORG_ALIAS: "alias", ORG_URL: "instanceUrl", ORG_USER: "username" };
+    expect(loadRunnerConfig(skill, put("c.json", JSON.stringify({ orgInputs }))).orgInputs).toEqual(orgInputs);
+    expect(loadRunnerConfig(skill, put("d.json", JSON.stringify({ orgInputs: {} })))).not.toHaveProperty("orgInputs");
+  });
+});
+
+describe("org inputs", () => {
+  const org = { username: "admin@example.com", alias: "ref", instanceUrl: "https://example.my.salesforce.com" };
+  const map = { ORG_ALIAS: "alias", ORG_URL: "instanceUrl", ORG_USER: "username" } as const;
+
+  it("takes each input from the run's org, the username standing in for a missing alias", () => {
+    expect(orgInputValues(map, org)).toEqual({ ORG_ALIAS: "ref", ORG_URL: "https://example.my.salesforce.com", ORG_USER: "admin@example.com" });
+    expect(orgInputValues(map, { username: "admin@example.com" })).toEqual({ ORG_ALIAS: "admin@example.com", ORG_USER: "admin@example.com" });
+  });
+
+  it("finds pre-filled answers that name another org, and nothing else", () => {
+    const values = orgInputValues(map, org);
+    expect(orgInputConflicts(put("a.json", JSON.stringify({ ORG_ALIAS: "ref", PFX: "AB" })), values)).toEqual([]);
+    expect(orgInputConflicts(put("b.json", JSON.stringify({ ORG_ALIAS: null, ORG_URL: "https://other.my.salesforce.com" })), values)).toEqual([
+      'ORG_URL is "https://other.my.salesforce.com" there, but this run is on https://example.my.salesforce.com',
+    ]);
+    expect(orgInputConflicts(put("c.json", "[1, 2]"), values)).toEqual([]);
+    expect(() => orgInputConflicts(put("d.json", "not json"), values)).toThrow();
+  });
+
+  it("writes the org's values into the inputs file, keeping the other answers", () => {
+    const work = path.join(tmp, "work");
+    const file = path.join(work, INPUTS_FILE);
+    expect(fillOrgInputs(work, { ORG_ALIAS: "ref" })).toBe(file);
+    expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toEqual({ ORG_ALIAS: "ref" });
+    fs.writeFileSync(file, JSON.stringify({ ORG_ALIAS: "old", PFX: "AB" }));
+    fillOrgInputs(work, { ORG_ALIAS: "ref", ORG_URL: "https://example.my.salesforce.com" });
+    expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toEqual({ ORG_ALIAS: "ref", PFX: "AB", ORG_URL: "https://example.my.salesforce.com" });
+    const before = fs.statSync(file).mtimeMs;
+    const text = fs.readFileSync(file, "utf-8");
+    fillOrgInputs(work, { ORG_ALIAS: "ref" });
+    expect(fs.readFileSync(file, "utf-8")).toBe(text);
+    expect(fs.statSync(file).mtimeMs).toBe(before);
+    fs.writeFileSync(file, "[]");
+    expect(() => fillOrgInputs(work, { ORG_ALIAS: "ref" })).toThrow(/isn't a JSON object/);
   });
 });
 
